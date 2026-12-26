@@ -27,11 +27,12 @@ p{margin:8px 12px}
 </style>
 </head>
 <body>
-<header><h1>アルバム</h1><label class="add">＋追加<input id="file" type="file" accept="image/*,video/*" multiple hidden></label></header>
+<header><h1>アルバム</h1><button id="rand">ランダム</button><label class="add">＋追加<input id="file" type="file" accept="image/*,video/*" multiple hidden></label></header>
 <p id="msg" role="status">「＋追加」から画像や動画を入れてください。</p>
 <div id="grid"></div>
 <video id="feed" muted playsinline></video>
-<div id="full" hidden><div id="box"></div><nav><button id="close">戻る</button><button id="pip">小窓で表示</button><button id="del">削除</button></nav></div>
+<div id="full" hidden><div id="box"><video id="player" controls playsinline hidden></video><img id="photo" alt="" hidden></div>
+<p id="note" role="status"></p><nav><button id="close">戻る</button><button id="pip">小窓で表示</button><button id="next" hidden>次へ</button><button id="del">削除</button></nav></div>
 <script>
 const $=id=>document.getElementById(id);
 let db=null,cur=null;
@@ -42,55 +43,108 @@ function media(x){
   if(e.tagName==='VIDEO'){e.playsInline=true;e.preload='metadata';e.src+='#t=0.1';}
   return e;
 }
-const canvas=document.createElement('canvas'),feed=$('feed');
-let timer=null;
-function prepare(img){
-  if(!canvas.captureStream)return;
-  const draw=()=>{
-    const w=img.naturalWidth,h=img.naturalHeight;
-    if(!w)return;
-    const k=Math.min(1,1280/Math.max(w,h)),W=Math.round(w*k),H=Math.round(h*k);
-    if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H;}
-    canvas.getContext('2d').drawImage(img,0,0,W,H);
-  };
-  const start=()=>{
+const canvas=document.createElement('canvas'),feed=$('feed'),player=$('player'),photo=$('photo');
+const items=[];
+let timer=null,drawer=null,wait=null,random=false,bag=[];
+const inPip=v=>v.webkitPresentationMode==='picture-in-picture'||document.pictureInPictureElement===v;
+function draw(){
+  const w=photo.naturalWidth,h=photo.naturalHeight;
+  if(!w||photo.hidden)return;
+  const k=Math.min(1,1280/Math.max(w,h)),W=Math.round(w*k),H=Math.round(h*k);
+  if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H;}
+  canvas.getContext('2d').drawImage(photo,0,0,W,H);
+}
+photo.onload=()=>{
+  if(canvas.captureStream){
     draw();
     if(!feed.srcObject)feed.srcObject=canvas.captureStream(10);
-    clearInterval(timer);timer=setInterval(draw,200);
+    clearInterval(drawer);drawer=setInterval(draw,200);
     feed.play().catch(()=>{});
-  };
-  if(img.complete&&img.naturalWidth)start();else img.onload=start;
+  }
+  clearTimeout(timer);
+  if(random)timer=setTimeout(next,5000);
+};
+player.onended=()=>{if(random)next();};
+function show(x){
+  clearTimeout(timer);
+  cur=x;
+  const isVideo=x.type.startsWith('video/');
+  player.hidden=!isVideo;photo.hidden=isVideo;
+  $('del').textContent='削除';$('pip').textContent='小窓で表示';$('note').textContent='';
+  $('next').hidden=!random;$('full').hidden=false;
+  if(isVideo){
+    player.loop=!random||items.length===1;
+    player.src=x.url;
+    player.play().catch(()=>{player.muted=true;player.play().catch(()=>{});});
+  }else{
+    player.pause();
+    if(photo.getAttribute('src')===x.url)photo.onload();else photo.src=x.url;
+  }
 }
-$('pip').onclick=async()=>{
-  const v=$('box').querySelector('video')||feed;
-  try{
-    v.play().catch(()=>{});
-    if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
-    else await v.requestPictureInPicture();
-  }catch(e){$('pip').textContent='開けません。もう一度';}
+function shuffle(list){
+  for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]];}
+  return list;
+}
+function next(){
+  let pool=items;
+  if(inPip(player))pool=items.filter(x=>x.type.startsWith('video/'));
+  else if(inPip(feed))pool=items.filter(x=>!x.type.startsWith('video/'));
+  if(!pool.length)return;
+  let ready=bag.filter(x=>pool.includes(x));
+  if(!ready.length){
+    bag=shuffle([...pool]);
+    if(bag.length>1&&bag[bag.length-1]===cur)bag.unshift(bag.pop());
+    ready=bag;
+  }
+  const x=ready[ready.length-1];
+  bag.splice(bag.indexOf(x),1);
+  show(x);
+}
+$('rand').onclick=()=>{
+  if(!items.length){say('先に画像や動画を追加してください。');return;}
+  random=true;cur=null;bag=shuffle([...items]);
+  let last=null;
+  try{last=localStorage.getItem('last-start');}catch(e){}
+  if(bag.length>1&&bag[bag.length-1].id===last)bag.unshift(bag.pop());
+  try{localStorage.setItem('last-start',bag[bag.length-1].id);}catch(e){}
+  next();
+};
+$('next').onclick=next;
+$('pip').onclick=()=>{
+  const v=player.hidden?feed:player;
+  const open=()=>{
+    try{
+      if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
+      else v.requestPictureInPicture().catch(()=>{});
+    }catch(e){}
+  };
+  if(v.ended)v.currentTime=0;
+  v.play().catch(()=>{});
+  open();
+  clearTimeout(wait);
+  wait=setTimeout(()=>{if(!inPip(v))$('note').textContent='小窓が開きませんでした。再生中にもう一度押してください。';},1500);
 };
 function add(x){
   x.url=URL.createObjectURL(new Blob([x.data],{type:x.type}));
   delete x.data;
   const b=document.createElement('button');
+  x.button=b;items.push(x);
   b.append(media(x));
-  b.onclick=()=>{
-    cur={x,b};
-    const m=media(x);m.controls=true;
-    $('box').replaceChildren(m);
-    $('del').textContent='削除';$('pip').textContent='小窓で表示';$('full').hidden=false;
-    if(m.tagName==='IMG')prepare(m);
-  };
+  b.onclick=()=>{random=false;show(x);};
   $('grid').prepend(b);
 }
-function count(){say($('grid').children.length+'件');}
-function close(){clearInterval(timer);$('box').replaceChildren();$('full').hidden=true;}
+function count(){say(items.length+'件');}
+function close(){
+  random=false;clearTimeout(timer);clearInterval(drawer);clearTimeout(wait);
+  player.pause();player.removeAttribute('src');player.load();
+  $('full').hidden=true;
+}
 $('close').onclick=close;
 $('del').onclick=()=>{
-  if($('del').textContent==='削除'){$('del').textContent='本当に削除';return;}
-  const t=db.transaction('m','readwrite');
-  t.objectStore('m').delete(cur.x.id);
-  t.oncomplete=()=>{cur.b.remove();URL.revokeObjectURL(cur.x.url);close();count();};
+  if($('del').textContent==='削除'){$('del').textContent='本当に削除';clearTimeout(timer);return;}
+  const x=cur,t=db.transaction('m','readwrite');
+  t.objectStore('m').delete(x.id);
+  t.oncomplete=()=>{x.button.remove();items.splice(items.indexOf(x),1);bag=bag.filter(y=>y!==x);URL.revokeObjectURL(x.url);close();count();};
 };
 $('file').onchange=async e=>{
   const files=[...e.target.files];e.target.value='';
