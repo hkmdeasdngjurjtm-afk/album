@@ -161,10 +161,14 @@ $('file').onchange=async e=>{
       const x={id:Date.now()+'-'+Math.random().toString(36).slice(2),type:f.type,data:await f.arrayBuffer()};
       await new Promise((ok,ng)=>{
         const t=db.transaction('m','readwrite');
-        t.objectStore('m').put(x);t.oncomplete=ok;t.onabort=ng;
+        t.objectStore('m').put(x);t.oncomplete=ok;t.onabort=()=>ng(t.error);
       });
       add(x);count();
-    }catch(err){say('保存できませんでした。空き容量を確認してください。');return;}
+    }catch(err){
+      add({id:'temp-'+Date.now()+Math.random(),type:f.type,data:f});
+      say('保存できませんでした（今だけ表示）。原因：'+(err&&err.name||'不明')+' / '+Math.ceil(f.size/1048576)+'MB');
+      return;
+    }
   }
 };
 try{
